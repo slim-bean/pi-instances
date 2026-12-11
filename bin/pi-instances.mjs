@@ -89,8 +89,7 @@ function splitRecords(records) {
 // `yono attach` processes found via ps that don't yet have a record (e.g. an
 // older yono CLI, a shell session, or a just-started attach). Registry records
 // win; ps-only entries appear without status.
-function yonoAttachRows() {
-	const { attach } = splitRecords(listRecords());
+function yonoAttachRows(attach, processes) {
 	const byPid = new Map();
 	const rows = [];
 	for (const r of attach) {
@@ -107,7 +106,7 @@ function yonoAttachRows() {
 			model: r.model,
 		});
 	}
-	for (const p of listYonoAttach()) {
+	for (const p of listYonoAttach(processes)) {
 		if (byPid.has(p.pid)) continue;
 		rows.push({ ...p, status: null });
 	}
@@ -219,29 +218,33 @@ function render() {
 // yono attach sessions (local processes connected to remote sandboxes)
 // ---------------------------------------------------------------------------
 
-// listYonoAttach enumerates local `yono attach` processes via ps. These are
-// the sessions you have open into remote sandboxes; their per-agent status
-// lives in yono (dashboard / `yono describe sandbox`), not locally, so here we
-// just show that the connection is up and to which sandbox.
-function listYonoAttach() {
-	const res = spawnSync("ps", ["-eo", "pid=,lstart=,args="], { encoding: "utf8" });
-	if (res.status !== 0 || !res.stdout) return [];
-	const out = [];
-	for (const raw of res.stdout.split("\n")) {
-		const line = raw.trim();
-		if (!line) continue;
-		// pid | lstart (Day Mon DD HH:MM:SS YYYY) | args
-		const m = line.match(/^(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/);
+// One process snapshot supplies both local ancestry and yono attach discovery.
+function listProcesses() {
+	const env = { ...process.env, LC_ALL: "C" };
+	const res = spawnSync("ps", ["-A", "-o", "pid=,ppid=,lstart=,args="], {
+		encoding: "utf8", env, maxBuffer: 16 * 1024 * 1024,
+	});
+	const processes = new Map();
+	if (res.status !== 0 || !res.stdout) return processes;
+	for (const line of res.stdout.split("\n")) {
+		const m = line.match(/^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.*)$/);
 		if (!m) continue;
-		const [, pid, lstart, args] = m;
+		const [, pid, ppid, lstart, args] = m;
+		processes.set(Number(pid), { ppid: Number(ppid), startedAt: Date.parse(lstart), args });
+	}
+	return processes;
+}
+
+function listYonoAttach(processes) {
+	const out = [];
+	for (const [pid, { startedAt, args }] of processes) {
 		if (!/\byono\b/.test(args) || !/\battach\b/.test(args)) continue;
 		if (/[/ ]ps\b/.test(args)) continue; // skip our own ps line
 		const parsed = parseYonoAttachArgs(args);
 		if (!parsed) continue;
-		const started = Date.parse(lstart);
-		out.push({ pid: Number(pid), startedAt: Number.isFinite(started) ? started : Date.now(), ...parsed });
+		out.push({ pid, startedAt: Number.isFinite(startedAt) ? startedAt : Date.now(), ...parsed });
 	}
-	return out.sort((a, b) => (a.sandbox || "").localeCompare(b.sandbox || ""));
+	return out;
 }
 
 // parseYonoAttachArgs extracts the sandbox name and session from a `yono attach`
@@ -281,19 +284,57 @@ function parseYonoAttachArgs(args) {
 // "top"-style full-screen dashboard
 // ---------------------------------------------------------------------------
 
+function isSubagent(r) {
+	// The launch label lets a new viewer handle already-running registrars too.
+	return Boolean(r.subagentId) || /^subagent s\d+: /.test(r.label ?? "");
+}
+
+function topLocalRows(records, processes) {
+	const visible = records.filter((r) => !isSubagent(r) || r.status === "working").sort(compareRecords);
+	const visiblePids = new Set(visible.map((r) => r.pid));
+	const roots = [];
+	const children = new Map();
+	for (const r of visible) {
+		// Follow OS ancestry, including through launcher wrappers and hidden
+		// intermediate subagents. Never group by label or working directory.
+		let parent = isSubagent(r) ? processes.get(r.pid)?.ppid : undefined;
+		while (parent > 1 && !visiblePids.has(parent)) parent = processes.get(parent)?.ppid;
+		if (!(parent > 1)) {
+			roots.push(r);
+			continue;
+		}
+		if (!children.has(parent)) children.set(parent, []);
+		children.get(parent).push(r);
+	}
+
+	const rows = [];
+	function append(record, prefix, indent) {
+		rows.push({ record, prefix });
+		const siblings = children.get(record.pid) ?? [];
+		for (const [i, child] of siblings.entries()) {
+			const last = i === siblings.length - 1;
+			append(child, indent + (last ? "└─ " : "├─ "), indent + (last ? "   " : "│  "));
+		}
+	}
+	for (const r of roots) append(r, "", "");
+	return rows;
+}
+
 function renderTop(width) {
 	const w = width || 80;
-	const records = splitRecords(listRecords()).pi.sort(compareRecords);
-	const attach = yonoAttachRows();
+	const { pi, attach: attachRecords } = splitRecords(listRecords());
+	const processes = listProcesses();
+	const rows = topLocalRows(pi, processes);
+	const attach = yonoAttachRows(attachRecords, processes);
 
-	const working = records.filter((r) => r.status === "working").length;
-	const waiting = records.filter((r) => r.status === "waiting").length;
+	const working = rows.filter(({ record }) => record.status === "working").length;
+	const waiting = rows.filter(({ record }) => record.status === "waiting").length;
 	const rule = c(C.gray, "─".repeat(w));
 	const lines = [];
 
 	lines.push(
 		c(C.bold, " pi-instances") +
-			c(C.dim, `  ${records.length} pi · `) +
+			c(C.dim, `  ${rows.length} pi · `) +
 			c(C.yellow, `${working} working`) +
 			c(C.dim, " · ") +
 			c(C.green, `${waiting} waiting`) +
@@ -303,12 +344,12 @@ function renderTop(width) {
 	lines.push(rule);
 
 	lines.push(c(C.bold, " LOCAL PI"));
-	if (records.length === 0) {
+	if (rows.length === 0) {
 		lines.push(c(C.dim, "   (none)"));
 	} else {
 		lines.push(c(C.dim, " " + pad("STATUS", 9) + pad("PID", 8) + pad("PROJECT", 34) + pad("LAST ACTIVE", 13) + "ACTIVITY / MODEL"));
-		for (const r of records) {
-			const where = nameOf(r);
+		for (const { record: r, prefix } of rows) {
+			const where = prefix + nameOf(r);
 			const detail = r.activity ? r.activity : c(C.dim, r.model || "");
 			lines.push(
 				" " +
@@ -414,7 +455,8 @@ function main() {
 		return;
 	}
 	if (args.includes("--json")) {
-		console.log(JSON.stringify({ pi: splitRecords(listRecords()).pi, yonoAttach: yonoAttachRows() }, null, 2));
+		const { pi, attach } = splitRecords(listRecords());
+		console.log(JSON.stringify({ pi, yonoAttach: yonoAttachRows(attach, listProcesses()) }, null, 2));
 		return;
 	}
 	if (args[0] === "top") {

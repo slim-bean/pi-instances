@@ -19,7 +19,7 @@ pi instance C ─┘        (one file each)
   on `session_start` and updates it on lifecycle events:
   - `agent_start` → `working`
   - `tool_execution_start` → `working`, with the current tool as the activity
-  - `agent_end` → `waiting` (waiting for your input)
+  - `agent_end` → `waiting` (managed subagents wait for `agent_settled` instead)
   - a 5s heartbeat keeps `updatedAt` fresh
   - `session_shutdown(quit)` (and a `process.exit` safety net) removes the file
 - The **viewer** (`bin/pi-instances.mjs`) lists live instances, verifies each pid
@@ -91,7 +91,10 @@ A persistent, `top`-like dashboard that stays open in a spare pane and keeps a
 visible list of everything running:
 
 - **LOCAL PI** — local pi instances with live working/waiting status (from the
-  registry).
+  registry). Working pi-subagents appear directly below their parent, indented
+  with tree branches. Idle subagents are hidden; a working subagent with no
+  visible ancestor stays at the top level. Counts reflect the visible rows.
+  Snapshot, watch, and `--json` still list all live processes.
 - **YONO ATTACH** — your local `yono attach` sessions, showing which sandbox
   each is connected to. A recent `yono` CLI mirrors the sandbox agent's live
   **working/waiting** status into the registry (it decodes the same status
@@ -103,7 +106,7 @@ visible list of everything running:
 It uses the terminal's alternate screen and restores it cleanly on `q`, Ctrl+C,
 or exit.
 
-Both sections pin **working agents first**, then sort **most-recently-active
+Top-level rows and siblings sort **working first**, then **most-recently-active
 first**, using a real activity timestamp (status change, tool step, or token
 stream) — not the 5s heartbeat. The **LAST ACTIVE** column shows elapsed time
 since that activity, falling back to process start time when activity data is
@@ -113,10 +116,11 @@ same way when the yono CLI reports `lastActivityAt` (yono ≥ the PR that adds i
 Example:
 
 ```
-pi instances  3 live · 1 working · 2 waiting   8:23:09 AM
+pi-instances  4 pi · 2 working · 2 waiting · 0 yono attach   8:23:09 AM
 
 STATUS   PID     PROJECT                                 LAST ACTIVE  ACTIVITY / MODEL
-● work   62112   yono-worktree/main (feat/slack-chat)     2s           bash: make test
+● work   62112   yono-worktree/main                      2s           subagent_wait
+● work   62119   └─ subagent s3: Review changes          1s           bash: make test
 ○ wait   61841   yono-worktree/gen1 (add-more-pi-ext)     1m           anthropic/claude-opus-4-8
 ○ wait   63001   pi-instances (main)                     2h           anthropic/claude-opus-4-8
 ```

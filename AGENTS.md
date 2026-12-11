@@ -19,15 +19,20 @@ Cooperative, file-based registry — no daemon.
   `registry.ts`, update the viewer too. Modes: one-shot, `top` (alternate-screen
   dashboard with raw-key input), `-w` watch, `--json`.
   - `top` shows two sections: **LOCAL PI** (registry, `source !== "yono-attach"`)
-    and **YONO ATTACH**.
+    and **YONO ATTACH**. Only `top` hides non-working subagents. `topLocalRows()`
+    nests working subagents under the nearest visible pi ancestor in the live
+    PPID chain; workers without a matching ancestor remain top-level. Identify
+    workers by registry `subagentId`, falling back to the launch label for older
+    registrars.
   - `splitRecords()` separates local pi records from `source: "yono-attach"`
     records (written by the `yono attach` CLI — see the yono repo
     `cmd/yono/cmd/attach_status.go`). `yonoAttachRows()` merges those
     status-bearing records with `ps`-discovered attach processes, deduped by
     PID (registry record wins; `ps`-only shows `· att` with no status).
-  - `listYonoAttach()` parses `ps -eo pid=,lstart=,args=` for local
-    `yono attach` processes (tolerates global flags before `attach` and
-    `--session`/`--shell` after). It's local-only by design — no cluster calls.
+  - `listProcesses()` snapshots PID, PPID, start time and args with `ps` once per
+    `top` refresh. `listYonoAttach()` uses that snapshot to find local `yono attach`
+    processes (tolerates global flags before `attach` and `--session`/`--shell`
+    after). It's local-only by design — no cluster calls.
   - `runTop()` must always restore the terminal: cleanup runs on `q`/Ctrl+C/
     Ctrl+D, `SIGINT`/`SIGTERM`, and `process.on("exit")`, emitting
     `\x1b[?1049l\x1b[?25h` and clearing raw mode.
@@ -60,6 +65,7 @@ Cooperative, file-based registry — no daemon.
   instances are pinned to the top, then everything (working and non-working
   alike) falls back to `activityTime(r)` descending (most recent first), with
   `pid` as a stable tiebreaker so equal-activity rows never swap between polls.
+  In `top`, each local subtree follows its parent regardless of child activity.
 - The viewer's **LAST ACTIVE** column shows elapsed time since `activityTime(r)`
   in snapshot/watch mode and both `top` sections (start time if activity is unknown).
 - `activityTime(r)` is `lastActivityAt ?? startedAt` — it deliberately does NOT
@@ -67,7 +73,8 @@ Cooperative, file-based registry — no daemon.
   would make idle/waiting rows drift upward and jitter. A waiting row stays put
   (sorted by its last LLM response time) until it's interacted with again.
 - `lastActivityAt` advances only on real activity: `setStatus` (agent_start,
-  tool_execution_start, agent_end) and in-memory `markActive()` on
+  tool_execution_start, agent_end or agent_settled for managed subagents)
+  and in-memory `markActive()` on
   `message_update` / `tool_execution_update` (persisted by the next heartbeat).
   It is deliberately NOT bumped by the plain heartbeat `flush()`, so idle
   instances sink over time.
@@ -87,6 +94,9 @@ Cooperative, file-based registry — no daemon.
   registry never breaks the agent.
 
 ## Testing
+
+Run `node --test` for the viewer regression test. It uses a temporary registry
+and real child PIDs without touching the live registry.
 
 No API key needed to exercise the lifecycle — `session_start` fires before any
 LLM call:

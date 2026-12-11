@@ -21,6 +21,8 @@ export interface InstanceRecord {
 	/** Schema version, so the viewer can detect incompatibilities. */
 	v: 1;
 	pid: number;
+	/** Managed worker identity, from pi-subagents' PI_SUBAGENT_ID. */
+	subagentId?: string;
 	cwd: string;
 	/** Human label: git worktree/branch when available, else the last cwd segments. */
 	project: string;

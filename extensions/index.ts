@@ -50,6 +50,7 @@ export default function (pi: ExtensionAPI) {
 	const state: InstanceRecord = {
 		v: 1,
 		pid,
+		subagentId: process.env.PI_SUBAGENT_ID?.trim() || undefined,
 		cwd: process.cwd(),
 		project: projectLabel(process.cwd()),
 		status: "starting",
@@ -209,7 +210,9 @@ export default function (pi: ExtensionAPI) {
 		setStatus("working", arg ? `${event.toolName}: ${arg}` : event.toolName);
 	});
 
-	pi.on("agent_end", async () => {
+	// Managed subagents can still be retrying or draining queued work at
+	// agent_end. Hide their row only after Pi confirms the assignment settled.
+	pi.on(state.subagentId ? "agent_settled" : "agent_end", async () => {
 		setStatus("waiting", "");
 	});
 
